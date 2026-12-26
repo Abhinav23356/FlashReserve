@@ -19,6 +19,7 @@ class Settings(BaseSettings):
     access_token_minutes: int = Field(default=15, ge=1, le=60)
     redis_url: str = "redis://localhost:6379/0"
     rabbitmq_url: str = "amqp://flashreserve:flashreserve@localhost:5672//"
+    otel_exporter_otlp_traces_endpoint: str = "http://localhost:4318/v1/traces"
     cache_ttl_seconds: int = Field(default=30, ge=1, le=3600)
     reservation_ttl_seconds: int = Field(default=600, ge=30, le=3600)
 

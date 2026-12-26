@@ -6,6 +6,14 @@ The project is intentionally small enough to understand in a day. Its features a
 
 ## Features
 
+### Web experience
+
+- A responsive event discovery interface with city, category, date, price, and text filters.
+- Event cards show event details and starting prices from the API.
+- Users can register or sign in, inspect event-specific seats, hold one seat, and confirm a booking.
+- The browser stores the access token locally and sends it to authenticated reservation and booking routes.
+- Nginx serves the frontend and proxies API requests to FastAPI, so the browser and API share an origin without changing backend CORS or business logic.
+
 ### Accounts and access control
 
 - Register and log in with passwords stored as Argon2 hashes.
@@ -76,13 +84,13 @@ FastAPI's generated OpenAPI document describes request and response schemas for 
 Client
   │
   ▼
-FastAPI modular monolith ─────── Prometheus / OpenTelemetry / JSON logs
+Nginx frontend ── /api proxy ── FastAPI modular monolith ── Prometheus / OpenTelemetry / JSON logs
   │             │
-  │             ├──────── Redis (event cache and rate limits)
-  │             │
-  ├─────────────┴──────── PostgreSQL (accounts, events, seats, reservations, bookings)
+  │                              ├──────── Redis (event cache and rate limits)
+  │                              │
+  ├──────────────────────────────┴──────── PostgreSQL (accounts, events, seats, reservations, bookings)
   │
-  └── after database commit ── RabbitMQ ── Celery worker
+  └────────────────────── after database commit ── RabbitMQ ── Celery worker
 ```
 
 The application is separated into logical modules rather than deployed as microservices. PostgreSQL owns booking state, Redis supports read performance and distributed limits, and the queue handles work outside the request path.

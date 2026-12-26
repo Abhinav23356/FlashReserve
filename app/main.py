@@ -14,9 +14,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from opentelemetry import trace
+from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SimpleSpanProcessor
+from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter, SimpleSpanProcessor
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+from opentelemetry.instrumentation.redis import RedisInstrumentor
+from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
+from opentelemetry.instrumentation.celery import CeleryInstrumentor
 from prometheus_client import Counter, Histogram, make_asgi_app
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import func, select
@@ -27,7 +32,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.config import get_settings
 from app.core.errors import APIError, api_error_handler
-from app.core.infra import allow_request, cache_json, cached_json, clear_event_cache
+from app.core.infra import allow_request, cache_json, cached_json, clear_event_cache, redis_client
 from app.core.logging import configure_logging
 from app.core.security import create_access_token, hash_password, read_access_token, verify_password
 from app.db.session import engine, get_db
@@ -36,7 +41,6 @@ from app.models import (
     IdempotencyRecord, Reservation, ReservationStatus,
     SeatStatus, User, UserRole,
 )
-from app.worker import record_booking
 
 settings = get_settings()
 configure_logging(settings.log_level)
@@ -56,12 +60,20 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan)
 app.mount("/metrics", make_asgi_app())
 
-# The console exporter keeps tracing visible without needing a tracing server.
+provider = TracerProvider(resource=Resource.create({"service.name": settings.app_name}))
+provider.add_span_processor(
+    BatchSpanProcessor(OTLPSpanExporter(endpoint=settings.otel_exporter_otlp_traces_endpoint))
+)
+# Keep local spans visible in logs as well as in Jaeger.
 if settings.app_env != "production":
-    provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
-    trace.set_tracer_provider(provider)
+trace.set_tracer_provider(provider)
 FastAPIInstrumentor.instrument_app(app)
+SQLAlchemyInstrumentor().instrument(engine=engine)
+RedisInstrumentor().instrument_client(redis_client)
+CeleryInstrumentor().instrument()
+
+from app.worker import record_booking  # noqa: E402
 
 
 T = TypeVar("T")
@@ -195,7 +207,7 @@ class BookingOut(BaseModel):
     status: BookingStatus
 
 
-@app.middleware("http")
+@app.middleware("http")#Responsible for RATE-LIMITING and PROMETHEUS METRICS COLLECTION and VALIDATION
 async def request_controls(request: Request, call_next) -> Response:
     request_id = request.headers.get("X-Request-ID", str(uuid4()))[:80]
     client_ip = request.client.host if request.client else "unknown"
@@ -213,6 +225,7 @@ async def request_controls(request: Request, call_next) -> Response:
     started = datetime.now(UTC)
     with structlog.contextvars.bound_contextvars(request_id=request_id):
         if bucket:
+            # "allow_request" function for RATE-LIMITING
             allowed, ttl, remaining = await run_in_threadpool(allow_request, bucket, client_ip, limit)
             if not allowed:
                 response = JSONResponse(
@@ -229,6 +242,7 @@ async def request_controls(request: Request, call_next) -> Response:
         response.headers["X-Request-ID"] = request_id
         route = request.scope.get("route")
         route_name = getattr(route, "path", "unmatched")
+        # "REQUESTS" and "LATENCY" part of PROMETHEUS
         REQUESTS.labels(request.method, route_name, str(response.status_code)).inc()
         LATENCY.labels(request.method, route_name).observe((datetime.now(UTC) - started).total_seconds())
         return response
@@ -327,7 +341,7 @@ def login(payload: Login, db: Session = Depends(get_db)) -> TokenOut:
     if user is None or not user.is_active or not verify_password(payload.password, user.password_hash):
         raise APIError(401, "INVALID_CREDENTIALS", "Email or password is incorrect")
     return TokenOut(
-        access_token=create_access_token(user.id),
+        access_token=create_access_token(user.id),#JWT TOKEN CREATION
         expires_in=settings.access_token_minutes * 60,
     )
 

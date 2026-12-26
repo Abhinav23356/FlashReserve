@@ -6,7 +6,7 @@ services:
       POSTGRES_USER: flashreserve
       POSTGRES_PASSWORD: flashreserve
     ports:
-      - "5432:5432"
+      - "5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -49,6 +49,7 @@ services:
       ACCESS_TOKEN_MINUTES: ${ACCESS_TOKEN_MINUTES:-15}
       REDIS_URL: redis://redis:6379/0
       RABBITMQ_URL: amqp://flashreserve:flashreserve@rabbitmq:5672//
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
       CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS:-30}
       RESERVATION_TTL_SECONDS: ${RESERVATION_TTL_SECONDS:-600}
     ports:
@@ -56,15 +57,48 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+      jaeger:
+        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health/live')"]
       interval: 10s
       timeout: 3s
       retries: 5
+
+  migrate:
+    build: .
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://flashreserve:flashreserve@db:5432/flashreserve
+    depends_on:
+      db:
+        condition: service_healthy
+
+  seed-movies:
+    build: .
+    command: ["python", "scripts/seed_movies.py"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://flashreserve:flashreserve@db:5432/flashreserve
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  frontend:
+    build:
+      context: ./frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      api:
+        condition: service_healthy
+      seed-movies:
+        condition: service_completed_successfully
 
   worker:
     build: .
@@ -72,11 +106,36 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://flashreserve:flashreserve@db:5432/flashreserve
       RABBITMQ_URL: amqp://flashreserve:flashreserve@rabbitmq:5672//
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
     depends_on:
       db:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+      jaeger:
+        condition: service_started
+
+  prometheus:
+    image: prom/prometheus:latest
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    depends_on:
+      api:
+        condition: service_healthy
+
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    ports:
+      - "16686:16686"
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
 
 volumes:
   postgres_data:
+  prometheus_data:

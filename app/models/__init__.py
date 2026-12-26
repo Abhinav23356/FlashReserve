@@ -69,6 +69,7 @@ class Event(Base):
     status: Mapped[EventStatus] = mapped_column(Enum(EventStatus, name="event_status"), default=EventStatus.DRAFT)
     base_price: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # ORM relationship with EventSeat
     inventory: Mapped[list["EventSeat"]] = relationship(back_populates="event")
     __table_args__ = (
         CheckConstraint("ends_at > starts_at", name="event_schedule_valid"),
@@ -104,6 +105,7 @@ class EventSeat(Base):
     current_reservation_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("reservations.id", ondelete="SET NULL")
     )
+    #ORM relationship with Event status
     event: Mapped[Event] = relationship(back_populates="inventory")
     __table_args__ = (
         UniqueConstraint("event_id", "label", name="uq_event_seats_event_label"),

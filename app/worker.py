@@ -4,6 +4,14 @@ from uuid import UUID
 
 import structlog
 from celery import Celery
+from celery.signals import worker_init
+from opentelemetry import trace
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.instrumentation.celery import CeleryInstrumentor
+from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter, SimpleSpanProcessor
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, OperationalError
 
@@ -25,6 +33,21 @@ celery_app.conf.update(
     task_reject_on_worker_lost=True,
     worker_prefetch_multiplier=1,
 )
+
+
+@worker_init.connect
+def configure_worker_tracing(**_kwargs) -> None:
+    """Create worker-local spans and export them to the shared Jaeger collector."""
+    if not isinstance(trace.get_tracer_provider(), TracerProvider):
+        provider = TracerProvider(resource=Resource.create({"service.name": f"{settings.app_name}-worker"}))
+        provider.add_span_processor(
+            BatchSpanProcessor(OTLPSpanExporter(endpoint=settings.otel_exporter_otlp_traces_endpoint))
+        )
+        if settings.app_env != "production":
+            provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
+        trace.set_tracer_provider(provider)
+    SQLAlchemyInstrumentor().instrument(engine=SessionLocal.kw["bind"])
+    CeleryInstrumentor().instrument()
 
 
 @celery_app.task(autoretry_for=(OperationalError,), retry_backoff=True, retry_jitter=True, max_retries=3)
