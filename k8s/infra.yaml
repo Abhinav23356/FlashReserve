@@ -1,0 +1,104 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: flashreserve
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: flashreserve-secrets
+  namespace: flashreserve
+type: Opaque
+stringData:
+  JWT_SECRET_KEY: local-kubernetes-demo-secret-change-me
+  POSTGRES_PASSWORD: flashreserve
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: flashreserve-config
+  namespace: flashreserve
+data:
+  DATABASE_URL: postgresql+psycopg://flashreserve:flashreserve@postgres:5432/flashreserve
+  REDIS_URL: redis://redis:6379/0
+  RABBITMQ_URL: amqp://flashreserve:flashreserve@rabbitmq:5672//
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://jaeger:4318/v1/traces
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: flashreserve
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432, targetPort: 5432}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: flashreserve
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          env:
+            - {name: POSTGRES_DB, value: flashreserve}
+            - {name: POSTGRES_USER, value: flashreserve}
+            - {name: POSTGRES_PASSWORD, valueFrom: {secretKeyRef: {name: flashreserve-secrets, key: POSTGRES_PASSWORD}}}
+          ports: [{containerPort: 5432}]
+          readinessProbe: {exec: {command: ["pg_isready", "-U", "flashreserve", "-d", "flashreserve"]}, initialDelaySeconds: 5, periodSeconds: 5}
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 2Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: redis, namespace: flashreserve}
+spec:
+  selector: {app: redis}
+  ports: [{port: 6379, targetPort: 6379}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: redis, namespace: flashreserve}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: redis}}
+  template:
+    metadata: {labels: {app: redis}}
+    spec:
+      containers:
+        - {name: redis, image: redis:7-alpine, ports: [{containerPort: 6379}], readinessProbe: {exec: {command: ["redis-cli", "ping"]}, periodSeconds: 5}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: rabbitmq, namespace: flashreserve}
+spec:
+  selector: {app: rabbitmq}
+  ports: [{name: amqp, port: 5672, targetPort: 5672}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: rabbitmq, namespace: flashreserve}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: rabbitmq}}
+  template:
+    metadata: {labels: {app: rabbitmq}}
+    spec:
+      containers:
+        - name: rabbitmq
+          image: rabbitmq:3-alpine
+          env: [{name: RABBITMQ_DEFAULT_USER, value: flashreserve}, {name: RABBITMQ_DEFAULT_PASS, valueFrom: {secretKeyRef: {name: flashreserve-secrets, key: POSTGRES_PASSWORD}}}]
+          ports: [{containerPort: 5672}]
+          readinessProbe: {exec: {command: ["rabbitmq-diagnostics", "-q", "ping"]}, initialDelaySeconds: 15, periodSeconds: 10}

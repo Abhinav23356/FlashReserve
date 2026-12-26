@@ -1,0 +1,17 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: flashreserve-migrate
+  namespace: flashreserve
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: flashreserve-api:local
+          imagePullPolicy: IfNotPresent
+          command: ["alembic", "upgrade", "head"]
+          envFrom: [{configMapRef: {name: flashreserve-config}}]
+          env: [{name: JWT_SECRET_KEY, valueFrom: {secretKeyRef: {name: flashreserve-secrets, key: JWT_SECRET_KEY}}}]

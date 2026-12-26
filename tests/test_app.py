@@ -132,7 +132,9 @@ def test_event_to_booking_is_idempotent_and_protects_the_seat(client: TestClient
         json={"reservation_id": reservation.json()["id"]},
     )
     assert again.json()["id"] == booking.json()["id"]
-    assert client.get(f"/api/v1/events/{event_id}/seats").json()[0]["availability"] == "BOOKED"
+    seats_after_booking = client.get(f"/api/v1/events/{event_id}/seats").json()
+    booked_seat = next(seat for seat in seats_after_booking if seat["event_seat_id"] == seat_id)
+    assert booked_seat["availability"] == "BOOKED"
 
 
 def test_auth_validation_and_health(client: TestClient) -> None:

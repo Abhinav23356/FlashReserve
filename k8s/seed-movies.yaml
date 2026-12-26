@@ -1,0 +1,17 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: flashreserve-seed-movies
+  namespace: flashreserve
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: seed-movies
+          image: flashreserve-api:local
+          imagePullPolicy: IfNotPresent
+          command: ["python", "scripts/seed_movies.py"]
+          envFrom: [{configMapRef: {name: flashreserve-config}}]
+          env: [{name: JWT_SECRET_KEY, valueFrom: {secretKeyRef: {name: flashreserve-secrets, key: JWT_SECRET_KEY}}}]
