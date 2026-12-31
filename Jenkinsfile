@@ -29,8 +29,9 @@ pipeline {
                 sh '''
                     set -eu
                     python3.12 --version
-                    python3.12 -m venv .venv-ci
+                    python3.12 -m venv --clear .venv-ci
                     . .venv-ci/bin/activate
+                    python --version
                     python -m pip install --upgrade pip
                     python -m pip install -e '.[dev]'
                     mkdir -p reports
