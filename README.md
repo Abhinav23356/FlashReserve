@@ -18,12 +18,22 @@ The project is intentionally small enough to understand in a day. Its features a
 
 - Register and log in with passwords stored as Argon2 hashes.
 - Authenticate API requests with short-lived JWT access tokens.
-- Assign `USER` and `ADMIN` roles; event creation is restricted to admins.
+- Assign `USER` and `ADMIN` roles; event management is restricted to admins.
 - Validate request bodies and return consistent API errors.
+
+Create a local admin account through the one-off bootstrap script. It creates a new admin or promotes an existing account only after the supplied password matches:
+
+```bash
+ADMIN_EMAIL=admin@example.com ADMIN_PASSWORD='use-a-long-local-password' ADMIN_FULL_NAME='FlashReserve Admin' \
+  docker compose run --rm -e ADMIN_EMAIL -e ADMIN_PASSWORD -e ADMIN_FULL_NAME api python scripts/create_admin.py
+```
+
+Sign in with that account to see the **Admin** control in the frontend. Admin accounts are never created through public registration.
 
 ### Event discovery and management
 
-- Admins can create published events with a city, venue name, schedule, category, price, and seat inventory.
+- Admins can list events, publish new events with a city, venue name, schedule, category, price, and seat inventory, and remove events from public listings.
+- Removing an event marks it cancelled instead of deleting its database row. Events with confirmed bookings or active reservations cannot be removed, preserving customer records.
 - Users can browse events and filter by city, category, date, and price.
 - Event lists use validated limit-offset pagination and include total and next-page metadata.
 - Event details and seat availability have dedicated endpoints.
@@ -31,6 +41,7 @@ The project is intentionally small enough to understand in a day. Its features a
 ### Seat reservations and bookings
 
 - Users can temporarily reserve an available seat and confirm a booking from that reservation.
+- Signed-in users can reopen **My tickets** to see their saved bookings, including showtime, venue, seat, amount, and booking reference.
 - Reservation writes run in a database transaction. PostgreSQL uses `SELECT FOR UPDATE` on the event-seat row so competing requests serialize on the seat before changing its state.
 - A unique database constraint prevents more than one active reservation for the same event seat.
 - Expired seat holds are released when a later reservation request checks that seat.
@@ -70,13 +81,21 @@ All business routes use the `/api/v1` prefix.
 | Authentication | `POST /auth/register`, `POST /auth/login` | Create an account and obtain an access token |
 | Events | `GET /events`, `GET /events/{event_id}` | Search events and view event details |
 | Event seats | `GET /events/{event_id}/seats` | View event-specific seat states |
-| Admin events | `POST /admin/events` | Create and publish an event |
+| Admin events | `GET /admin/events`, `POST /admin/events`, `DELETE /admin/events/{event_id}` | List all events, publish an event, or remove it from public listings; removal is blocked by bookings or live reservations |
 | Reservations | `POST /reservations` | Temporarily hold an available seat; requires `Idempotency-Key` |
-| Bookings | `POST /bookings` | Confirm a reservation; requires `Idempotency-Key` |
+| Bookings | `POST /bookings`, `GET /bookings` | Confirm a reservation with an idempotency key, or list the signed-in user's paginated booking history |
 | Health | `GET /health/live`, `GET /health/ready` | Check process liveness and service readiness |
 | Metrics | `GET /metrics` | Expose Prometheus request metrics |
 
 FastAPI's generated OpenAPI document describes request and response schemas for the implemented routes.
+
+## Jenkins CI/CD
+
+`Jenkinsfile` defines three stages: install dependencies and run pytest plus the React production build; build versioned API and frontend Docker images; optionally deploy those images to the local kind cluster and verify Kubernetes rollouts. The deploy stage is opt-in so a normal CI build does not change a running cluster.
+
+Create a Jenkins Pipeline job from this repository and set its script path to `Jenkinsfile`. The Jenkins agent needs Python 3.12, Node.js/npm, Docker access, `kubectl`, and `kind`. To use the deploy stage, create the `flashreserve` kind cluster under the same OS user and Kubernetes context available to that agent. In **Build with Parameters**, enable `DEPLOY_TO_K8S` to deploy after tests and image builds succeed. The pipeline tags images with the Jenkins build number and loads them directly into kind; it does not publish to a container registry.
+
+Install the Jenkins GitHub plugin and configure a repository webhook to `https://<your-jenkins-host>/github-webhook/` to trigger CI on pushes. The pipeline's Kubernetes deploy stage remains opt-in through `DEPLOY_TO_K8S`. Keep Docker daemon access limited to a trusted local Jenkins agent. A remote or production deployment should use a registry and Jenkins-managed Kubernetes credentials instead of the local kind context.
 
 ## Architecture
 
@@ -98,7 +117,7 @@ The application is separated into logical modules rather than deployed as micros
 ## Scope and current limitations
 
 - Reservations currently hold one seat each; abandoned holds are cleaned up during a later reservation request rather than by a scheduled expiry worker.
-- There are no reservation cancellation, booking history, or payment endpoints. Refresh-token rotation is not implemented.
+- There are no reservation cancellation or payment endpoints. Refresh-token rotation is not implemented.
 - The Celery worker records booking message processing; it does not send email or generate tickets.
 - Booking messages are published after the database transaction commits. There is no transactional outbox, so a broker failure can lose the message while the booking remains committed.
 - Redis rate limiting fails open during a Redis outage. Event cache failures fall back to PostgreSQL.

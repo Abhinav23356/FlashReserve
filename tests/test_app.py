@@ -136,6 +136,38 @@ def test_event_to_booking_is_idempotent_and_protects_the_seat(client: TestClient
     booked_seat = next(seat for seat in seats_after_booking if seat["event_seat_id"] == seat_id)
     assert booked_seat["availability"] == "BOOKED"
 
+    history = client.get("/api/v1/bookings", headers=fan, params={"limit": 1})
+    assert history.status_code == 200
+    assert history.json()["total"] == 1
+    assert history.json()["items"][0]["id"] == booking.json()["id"]
+    assert history.json()["items"][0]["seat_label"] == booked_seat["label"]
+    assert client.get("/api/v1/bookings", headers=other_auth).json()["total"] == 0
+
+    admin_events = client.get("/api/v1/admin/events", headers=admin)
+    assert admin_events.status_code == 200
+    assert admin_events.json()["total"] == 1
+    assert client.get("/api/v1/admin/events", headers=fan).status_code == 403
+    assert client.delete(f"/api/v1/admin/events/{event_id}", headers=admin).status_code == 409
+
+    removable = client.post(
+        "/api/v1/admin/events",
+        headers=admin,
+        json={
+            "city": "Pune",
+            "venue_name": "Studio Two",
+            "title": "Unbooked Film",
+            "category": "Film",
+            "starts_at": start.isoformat(),
+            "ends_at": (start + timedelta(hours=2)).isoformat(),
+            "base_price": "300.00",
+            "seat_count": 2,
+        },
+    )
+    assert removable.status_code == 201
+    removed = client.delete(f"/api/v1/admin/events/{removable.json()['id']}", headers=admin)
+    assert removed.status_code == 204
+    assert client.get("/api/v1/events", params={"city": "pune"}).json()["total"] == 1
+
 
 def test_auth_validation_and_health(client: TestClient) -> None:
     assert client.get("/health/live").json() == {"status": "ok"}

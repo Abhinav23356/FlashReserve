@@ -127,6 +127,7 @@ class TokenOut(BaseModel):
     access_token: str
     token_type: str = "bearer"
     expires_in: int
+    role: UserRole
 
 
 class EventCreate(InputModel):
@@ -205,6 +206,14 @@ class BookingOut(BaseModel):
     reservation_id: UUID
     total_amount: Decimal
     status: BookingStatus
+
+
+class BookingHistoryItem(BookingOut):
+    title: str
+    city: str
+    venue_name: str
+    starts_at: datetime
+    seat_label: str | None
 
 
 @app.middleware("http")#Responsible for RATE-LIMITING and PROMETHEUS METRICS COLLECTION and VALIDATION
@@ -343,6 +352,7 @@ def login(payload: Login, db: Session = Depends(get_db)) -> TokenOut:
     return TokenOut(
         access_token=create_access_token(user.id),#JWT TOKEN CREATION
         expires_in=settings.access_token_minutes * 60,
+        role=user.role,
     )
 
 
@@ -382,6 +392,63 @@ def create_event(payload: EventCreate, _admin: User = Depends(current_admin), db
     db.commit()
     clear_event_cache()
     return event_output(event)
+
+
+@app.get("/api/v1/admin/events", response_model=Page[EventOut], tags=["admin"])
+def list_admin_events(
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0, le=100_000),
+    _admin: User = Depends(current_admin),
+    db: Session = Depends(get_db),
+) -> Page[EventOut]:
+    total = db.scalar(select(func.count(Event.id))) or 0
+    events = db.scalars(
+        select(Event).order_by(Event.starts_at.desc(), Event.id).limit(limit).offset(offset)
+    ).all()
+    return Page(
+        items=[event_output(event) for event in events],
+        total=total,
+        limit=limit,
+        offset=offset,
+        has_next=offset + len(events) < total,
+    )
+
+
+@app.delete("/api/v1/admin/events/{event_id}", status_code=204, tags=["admin"])
+def remove_event(
+    event_id: UUID,
+    _admin: User = Depends(current_admin),
+    db: Session = Depends(get_db),
+) -> Response:
+    event = db.get(Event, event_id)
+    if event is None:
+        raise APIError(404, "EVENT_NOT_FOUND", "Event not found")
+
+    now = datetime.now(UTC)
+    confirmed_bookings = db.scalar(
+        select(func.count(Booking.id)).where(
+            Booking.event_id == event_id,
+            Booking.status.in_([BookingStatus.PENDING, BookingStatus.CONFIRMED]),
+        )
+    ) or 0
+    active_reservations = db.scalar(
+        select(func.count(Reservation.id)).where(
+            Reservation.event_id == event_id,
+            Reservation.status == ReservationStatus.ACTIVE,
+            Reservation.expires_at > now,
+        )
+    ) or 0
+    if confirmed_bookings or active_reservations:
+        raise APIError(
+            409,
+            "EVENT_HAS_CUSTOMER_ACTIVITY",
+            "This event has bookings or active reservations and cannot be removed",
+        )
+
+    event.status = EventStatus.CANCELLED
+    db.commit()
+    clear_event_cache()
+    return Response(status_code=204)
 
 
 @app.get("/api/v1/events", response_model=Page[EventOut], tags=["events"])
@@ -658,3 +725,40 @@ def create_booking(
         except Exception:
             logger.exception("booking_message_publish_failed", booking_id=str(result.id))
     return result
+
+
+@app.get("/api/v1/bookings", response_model=Page[BookingHistoryItem], tags=["bookings"])
+def list_bookings(
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> Page[BookingHistoryItem]:
+    filters = Booking.user_id == user.id
+    total = db.scalar(select(func.count()).select_from(Booking).where(filters)) or 0
+    rows = db.execute(
+        select(Booking, Event, EventSeat.label)
+        .join(Event, Event.id == Booking.event_id)
+        .join(Reservation, Reservation.id == Booking.reservation_id)
+        .outerjoin(EventSeat, EventSeat.current_reservation_id == Reservation.id)
+        .where(filters)
+        .order_by(Booking.id.desc())
+        .limit(limit)
+        .offset(offset)
+    ).all()
+    items = [
+        BookingHistoryItem(
+            id=booking.id,
+            event_id=booking.event_id,
+            reservation_id=booking.reservation_id,
+            total_amount=booking.total_amount,
+            status=booking.status,
+            title=event.title,
+            city=event.city,
+            venue_name=event.venue_name,
+            starts_at=event.starts_at,
+            seat_label=seat_label,
+        )
+        for booking, event, seat_label in rows
+    ]
+    return Page(items=items, total=total, limit=limit, offset=offset, has_next=offset + len(items) < total)

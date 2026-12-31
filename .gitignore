@@ -1,5 +1,6 @@
 .env
 .venv/
+.venv-ci/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -9,4 +10,5 @@ dist/
 build/
 coverage.xml
 htmlcov/
+reports/
 frontend/node_modules/
