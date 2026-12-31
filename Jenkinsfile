@@ -13,7 +13,7 @@ pipeline {
     parameters {
         booleanParam(
             name: 'DEPLOY_TO_K8S',
-            defaultValue: false,
+            defaultValue: true,
             description: 'Deploy the built images to the local kind cluster after tests pass.'
         )
         string(
@@ -28,8 +28,8 @@ pipeline {
             steps {
                 sh '''
                     set -eu
-                    python3 --version
-                    python3 -m venv .venv-ci
+                    python3.12 --version
+                    python3.12 -m venv .venv-ci
                     . .venv-ci/bin/activate
                     python -m pip install --upgrade pip
                     python -m pip install -e '.[dev]'

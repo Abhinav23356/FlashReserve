@@ -91,11 +91,11 @@ FastAPI's generated OpenAPI document describes request and response schemas for 
 
 ## Jenkins CI/CD
 
-`Jenkinsfile` defines three stages: install dependencies and run pytest plus the React production build; build versioned API and frontend Docker images; optionally deploy those images to the local kind cluster and verify Kubernetes rollouts. The deploy stage is opt-in so a normal CI build does not change a running cluster.
+`Jenkinsfile` defines three stages: install dependencies and run pytest plus the React production build; build versioned API and frontend Docker images; deploy those images to the local kind cluster and verify Kubernetes rollouts. `DEPLOY_TO_K8S` defaults to `true`, so Docker Desktop and the configured kind cluster must be available for a normal build. Set it to `false` in **Build with Parameters** to run CI and image builds without changing the cluster.
 
-Create a Jenkins Pipeline job from this repository and set its script path to `Jenkinsfile`. The Jenkins agent needs Python 3.12, Node.js/npm, Docker access, `kubectl`, and `kind`. To use the deploy stage, create the `flashreserve` kind cluster under the same OS user and Kubernetes context available to that agent. In **Build with Parameters**, enable `DEPLOY_TO_K8S` to deploy after tests and image builds succeed. The pipeline tags images with the Jenkins build number and loads them directly into kind; it does not publish to a container registry.
+Create a Jenkins Pipeline job from this repository and set its script path to `Jenkinsfile`. The Jenkins agent needs Python 3.12, Node.js/npm, Docker access, `kubectl`, and `kind`. Create the `flashreserve` kind cluster under the same OS user and Kubernetes context available to that agent. The pipeline tags images with the Jenkins build number and loads them directly into kind; it does not publish to a container registry.
 
-Install the Jenkins GitHub plugin and configure a repository webhook to `https://<your-jenkins-host>/github-webhook/` to trigger CI on pushes. The pipeline's Kubernetes deploy stage remains opt-in through `DEPLOY_TO_K8S`. Keep Docker daemon access limited to a trusted local Jenkins agent. A remote or production deployment should use a registry and Jenkins-managed Kubernetes credentials instead of the local kind context.
+Install the Jenkins GitHub plugin and configure a repository webhook to `https://<your-jenkins-host>/github-webhook/` to trigger builds on pushes. Because deployment defaults to enabled, each triggered build deploys to the local kind cluster after tests and image builds succeed. Keep Docker daemon access limited to a trusted local Jenkins agent. A remote or production deployment should use a registry and Jenkins-managed Kubernetes credentials instead of the local kind context.
 
 ## Architecture
 
